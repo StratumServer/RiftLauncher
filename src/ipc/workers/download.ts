@@ -165,7 +165,10 @@ export function runDownload(options: DownloadOptions): Promise<string> {
        * redirect that was already followed is not a failed download.
        */
       const send = (target: URL, redirectsLeft: number): void => {
-        const outgoing = request(target, { method: "GET", headers: { Accept: "application/octet-stream" } }, (response) => {
+        // Exactly "*/*": mods.vintagestory.at answers any other GET Accept that names neither
+        // text/html nor application/json with a 200 "not an image" page instead of its 302 to the
+        // CDN, and that page would land in the Mods folder as the archive (#813).
+        const outgoing = request(target, { method: "GET", headers: { Accept: "*/*" } }, (response) => {
           if (settled || outgoing !== activeRequest) {
             response.resume()
             return
@@ -200,6 +203,16 @@ export function runDownload(options: DownloadOptions): Promise<string> {
           if (statusCode < 200 || statusCode >= 300 || (Number.isFinite(contentLength) && (contentLength < 0 || contentLength > byteCeiling))) {
             response.resume()
             fail(statusCode < 200 || statusCode >= 300 ? statusCode : undefined)
+            return
+          }
+
+          // A host that answers a download with a web page must never have that page saved as the
+          // file: the ModDB does it (200 text/html) for a request it does not recognise (#813).
+          // Redirects were followed above, and a missing Content-Type is accepted as before.
+          const contentType = response.headers["content-type"]
+          if (typeof contentType === "string" && contentType.split(";")[0]?.trim().toLowerCase() === "text/html") {
+            response.resume()
+            fail()
             return
           }
 

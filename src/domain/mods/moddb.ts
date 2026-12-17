@@ -21,6 +21,7 @@
  * both shapes for the same field, not just an object.
  */
 
+import { moddbListingDownloadUrl } from "../moddbVisibility"
 import { isRecord } from "../records"
 
 /** Why a v1 response could not be trusted. */
@@ -147,7 +148,28 @@ export interface ModDbModDetail extends Record<string, unknown> {
  */
 function readRelease(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined
-  return { ...value, tags: cleanStrings(value["tags"]), modversion: typeof value["modversion"] === "string" ? value["modversion"] : "" }
+  return { ...value, mainfile: releaseDownloadUrl(value), tags: cleanStrings(value["tags"]), modversion: typeof value["modversion"] === "string" ? value["modversion"] : "" }
+}
+
+/**
+ * Where a release's archive is downloaded from, the one URL every install, update and modpack
+ * import fetches.
+ *
+ * `mainfile` used to be an absolute CDN URL. Since the ModDB routed its legacy API through its
+ * download counter (anegostudios/vsmoddb b18c721180, 2026-12-16) it is a path relative to the site,
+ * and one with an empty id at that, "/download//<name>", which the server answers with a 400
+ * (#813). The `fileid` beside it is still right, and `/download?fileid=<id>` is the address the
+ * site itself counts and redirects to the CDN.
+ *
+ * An absolute https `mainfile` is kept as sent, so the old shape still downloads straight from
+ * the CDN if the ModDB goes back to it. Anything else is rebuilt from the file id, checked the way
+ * {@link releaseFileIdForVersion} checks it because it ends up in a URL. A release with neither has
+ * no download, and an empty string is what the download refuses.
+ */
+function releaseDownloadUrl(release: Record<string, unknown>): string {
+  const { mainfile, fileid } = release
+  if (typeof mainfile === "string" && mainfile.startsWith("https://")) return mainfile
+  return typeof fileid === "number" && Number.isSafeInteger(fileid) && fileid > 0 ? moddbListingDownloadUrl(fileid) : ""
 }
 
 function readModDetail(value: unknown): ModDbModDetail | undefined {
