@@ -114,7 +114,7 @@ describe("parseModDetailResponse", () => {
     assert.equal(result.payload.modid, 1783)
     assert.equal(result.payload.name, "Config lib")
     assert.equal(result.payload.logofile, "https://moddbcdn.vintagestory.at/config.png")
-    assert.deepEqual(result.payload["releases"], [{ releaseid: 1, modversion: "1.12.0", tags: [] }])
+    assert.deepEqual(result.payload["releases"], [{ releaseid: 1, modversion: "1.12.0", mainfile: "", tags: [] }])
   })
 
   it("names a mod field that is not an object as malformed", () => {
@@ -225,6 +225,41 @@ describe("parseModDetailResponse: shapes the ModDB actually sends", () => {
       changelog: "<p>hi</p>",
       modversion: "",
       tags: []
+    })
+  })
+
+  describe("where a release downloads from (#813)", () => {
+    const COUNTED = "https://mods.vintagestory.at/download?fileid=130071"
+    // Live /api/mod/carryon since vsmoddb b18c721180: site-relative, with the file id missing.
+    const live = {
+      releaseid: 1,
+      fileid: 130071,
+      filename: "CarryOn-1.22.0_v2.0.0-rc.1.zip",
+      mainfile: "/download//CarryOn-1.22.0_v2.0.0-rc.1.zip",
+      modidstr: "carryon",
+      modversion: "2.0.0-rc.1",
+      tags: ["1.22.0"]
+    }
+    const mainfileOf = (release: unknown): unknown => detailOf({ modid: 890, name: "Carry On", releases: [release] }).releases[0]?.["mainfile"]
+
+    it("rebuilds the URL from the file id when mainfile is the relative path the ModDB sends today", () => {
+      assert.equal(mainfileOf(live), COUNTED)
+    })
+
+    it("rebuilds it the same way once the ModDB fills the id into the relative path", () => {
+      assert.equal(mainfileOf({ ...live, mainfile: "/download/130071/CarryOn-1.22.0_v2.0.0-rc.1.zip" }), COUNTED)
+    })
+
+    it("keeps an absolute https mainfile as sent, the shape the ModDB sent before", () => {
+      const cdn = "https://moddbcdn.vintagestory.at/CarryOn-1.22.0_v2.0._61efe1fabff7a88a6faaba0f2ddd6430.zip"
+      assert.equal(mainfileOf({ ...live, mainfile: cdn }), cdn)
+    })
+
+    it("leaves a release with no usable file id and no absolute mainfile without a download", () => {
+      for (const fileid of [undefined, null, 0, -3, 1.5, Number.MAX_SAFE_INTEGER + 2, "130071"]) {
+        assert.equal(mainfileOf({ ...live, fileid }), "", String(fileid))
+        assert.equal(mainfileOf({ ...live, fileid, mainfile: "" }), "", String(fileid))
+      }
     })
   })
 })
