@@ -485,6 +485,16 @@ describe("useInstalledModActions: update and quick install", () => {
     expect(result.current.isBusy(quickInstallKey(7))).toBe(false)
   })
 
+  it("installs the newest release from its file id when the ModDB sends the relative mainfile it does today (#813)", async () => {
+    const liveDetail = JSON.stringify({ statuscode: "200", mod: { modid: 7, name: "Alpha Mod", releases: [{ ...alphaRelease, fileid: 130071, mainfile: "/download//alpha-1.5.0.zip" }] } })
+    const downloadOnPath = vi.fn<BridgeAPI["pathsManager"]["downloadOnPath"]>(async (_id, _url, outputPath, fileName) => `${outputPath}/${fileName}`)
+    const { result } = renderActions(anInstallation(), async () => {}, { netManager: { queryURL: vi.fn(async () => liveDetail) }, pathsManager: { downloadOnPath } })
+
+    await act(() => result.current.installNewest(alphaListing))
+
+    expect(downloadOnPath).toHaveBeenCalledWith(expect.any(String), "https://mods.vintagestory.at/download?fileid=130071", "/games/a/Mods", "alpha-1.5.0.zip")
+  })
+
   it("holds an updated path busy until the rescan after the download lands", async () => {
     const rescan = deferred<void>()
     const deletePath = vi.fn<BridgeAPI["pathsManager"]["deletePath"]>(async () => true)

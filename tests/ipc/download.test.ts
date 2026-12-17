@@ -91,14 +91,17 @@ class FakeRequest extends EventEmitter {
 class Transport {
   readonly requests: FakeRequest[] = []
   readonly urls: URL[] = []
+  /** The Accept header each request carried, in order. */
+  readonly accepts: unknown[] = []
 
   constructor(private readonly answer: (request: FakeRequest) => FakeResponse | undefined) {}
 
   get fn(): DownloadRequestFn {
-    return (url, _options, callback) => {
+    return (url, options, callback) => {
       const request = new FakeRequest()
       this.requests.push(request)
       this.urls.push(url)
+      this.accepts.push((options.headers as Record<string, unknown> | undefined)?.["Accept"])
       // The real `https.request` never calls back inside the same tick: the
       // caller still has to wire its `error` handler and call `end()`.
       setImmediate(() => {
@@ -268,6 +271,37 @@ describe("runDownload", () => {
 
     assert.equal(response.resumed, true)
     assert.equal(existsSync(join(destination, "game.tar.gz")), false)
+  })
+
+  it("refuses a 2xx web page instead of saving it as the file, and leaves no partial file", async () => {
+    const page = body("not an", " image")
+    const response = new FakeResponse(200, { "content-type": "text/html; charset=UTF-8" }, page.chunks)
+    const transport = respondWith(response)
+
+    await assert.rejects(runDownload({ url: ALLOWED_URL, outputPath: destination, fileName: "game.tar.gz", request: transport.fn }), /Download failed/)
+
+    assert.equal(response.resumed, true)
+    assert.equal(existsSync(join(destination, "game.tar.gz")), false)
+    assert.deepEqual(leftoverParts(), [])
+  })
+
+  it("refuses a web page whatever the case of its Content-Type", async () => {
+    const transport = respondWith(new FakeResponse(200, { "content-type": " Text/HTML " }, [Buffer.from("<html></html>")]))
+
+    await assert.rejects(runDownload({ url: ALLOWED_URL, outputPath: destination, fileName: "game.tar.gz", request: transport.fn }), /Download failed/)
+
+    assert.equal(existsSync(join(destination, "game.tar.gz")), false)
+  })
+
+  it("saves a 2xx archive, with or without a Content-Type", async () => {
+    for (const headers of [{ "content-type": "application/zip" }, {}] as const) {
+      const payload = body("archive bytes")
+      const transport = respondWith(new FakeResponse(200, headers, payload.chunks))
+
+      const result = await runDownload({ url: ALLOWED_URL, outputPath: destination, fileName: "game.tar.gz", request: transport.fn })
+
+      assert.equal(readFileSync(result, "utf8"), payload.text)
+    }
   })
 
   it("retains an HTTP status for callers that distinguish a missing asset", async () => {
@@ -452,14 +486,14 @@ describe("runDownload redirects", () => {
   const ASSET_CDN = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=abc"
 
   /** Answers each request in turn from a list, so a chain can be scripted hop by hop. */
-  function chain(responses: FakeResponse[]): { fn: DownloadRequestFn; urls: URL[] } {
+  function chain(responses: FakeResponse[]): { fn: DownloadRequestFn; urls: URL[]; accepts: unknown[] } {
     const queue = [...responses]
     const transport = new Transport(() => queue.shift())
-    return { fn: transport.fn, urls: transport.urls }
+    return { fn: transport.fn, urls: transport.urls, accepts: transport.accepts }
   }
 
-  function redirect(location: string): FakeResponse {
-    return new FakeResponse(302, { location }, [])
+  function redirect(location: string, headers: Record<string, string> = {}): FakeResponse {
+    return new FakeResponse(302, { location, ...headers }, [])
   }
 
   it("follows the two hops a GitHub release asset really takes", async () => {
@@ -473,6 +507,25 @@ describe("runDownload redirects", () => {
       transport.urls.map((url) => url.toString()),
       [OPTIMUM_LATEST, OPTIMUM_TAGGED, ASSET_CDN]
     )
+  })
+
+  it("follows the ModDB download counter to its CDN, asking with the one Accept the ModDB redirects for (#813)", async () => {
+    const payload = body("a mod archive")
+    const COUNTER = "https://mods.vintagestory.at/download?fileid=130071"
+    const MODDB_CDN = "https://moddbcdn.vintagestory.at/CarryOn-1.22.0_v2.0._61efe1fabff7a88a6faaba0f2ddd6430.zip?dl=CarryOn-1.22.0_v2.0.0-rc.1.zip"
+    // The ModDB's 302 really is text/html (measured): the worker must follow it, not mistake it for a page to refuse.
+    const transport = chain([redirect(MODDB_CDN, { "content-type": "text/html; charset=utf-8" }), new FakeResponse(200, { "content-length": String(payload.length) }, payload.chunks)])
+
+    const result = await runDownload({ url: COUNTER, outputPath: destination, fileName: "carryon-2.0.0-rc.1.zip", request: transport.fn })
+
+    assert.equal(readFileSync(result, "utf8"), payload.text)
+    assert.deepEqual(
+      transport.urls.map((url) => url.toString()),
+      [COUNTER, MODDB_CDN]
+    )
+    // mods.vintagestory.at answers a GET whose Accept is not exactly */* and names neither text/html
+    // nor application/json with a 200 "not an image" page instead of the 302 (measured 2026-12-17).
+    assert.deepEqual(transport.accepts, ["*/*", "*/*"])
   })
 
   it("resolves a relative Location against the hop it came from", async () => {
