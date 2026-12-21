@@ -347,7 +347,11 @@ declare global {
     _lastVersion?: string
   }
 
-  type ErrorInstalledModType = { zipname: string; path: string }
+  /**
+   * `moddbPage` is set only for an archive the host read as exactly the ModDB page (#813) under a name
+   * `<modid>-<version>.zip[.disabled]`: the release Reinstall fetches again.
+   */
+  type ErrorInstalledModType = { zipname: string; path: string; moddbPage?: { modid: string; version: string } }
 
   /**
    * GET_INSTALLED_MODS' answer. `unreadable` is a Mods folder that is there but could not be listed
@@ -741,6 +745,9 @@ declare global {
 
   /** SET_MOD_ENABLED's verdict, carrying the archive's new path when it moved. */
   type SetModEnabledResult = { ok: true; path: string } | { ok: false; reason: SetModEnabledFailureReason }
+
+  /** REPLACE_MODDB_PAGE's verdict. `changed`: the file is no longer exactly the page. `refused`: anything else (path, name, staged copy, host). */
+  type ReplaceModDbPageResult = { ok: true } | { ok: false; reason: "changed" | "refused" }
 
   /** One Mod a profile turns on: its modid, and the archive's name when it is on (it ends in .zip). */
   type ModProfileEntry = { modid: string; file: string }

@@ -29,6 +29,7 @@ export const IPC_CHANNELS = {
     GET_INSTALLED_MODS: "get-installed-mods",
     GET_SERVER_MODS: "get-server-mods",
     SET_MOD_ENABLED: "set-mod-enabled",
+    REPLACE_MODDB_PAGE: "replace-moddb-page",
     CACHE_MOD_IMAGE: "cache-mod-image",
     EXPORT_MODPACK: "export-modpack",
     IMPORT_MODPACK: "import-modpack",

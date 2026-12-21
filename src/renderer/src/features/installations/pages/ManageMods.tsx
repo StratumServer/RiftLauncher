@@ -352,7 +352,13 @@ function ListMods(): JSX.Element {
                           reportKey="features.mods.modsWithErrorsDescriptionReport"
                         />
                         {visibleModsWithErrors.map((iModE) => (
-                          <ErrorInstalledModItem key={iModE.zipname + iModE.zipname} iModE={iModE} onDeleteClick={() => actions.requestDelete(iModE)} />
+                          <ErrorInstalledModItem
+                            key={iModE.zipname + iModE.zipname}
+                            iModE={iModE}
+                            onDeleteClick={() => actions.requestDelete(iModE)}
+                            onReinstallClick={() => actions.reinstallModDbPages([iModE], installedMods)}
+                            reinstallBusy={actions.isBusy(iModE.path)}
+                          />
                         ))}
                       </ListGroup>
                     </ListWrapper>

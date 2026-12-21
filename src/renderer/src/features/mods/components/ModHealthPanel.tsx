@@ -62,6 +62,38 @@ function UnreadableMods({ mods }: Readonly<{ mods: readonly ErrorInstalledModTyp
 }
 
 /**
+ * The unreadable archives that are the ModDB's error page saved under a Mod's name (#813), each with
+ * the one action that fixes it. Plain unreadable archives are not here: nothing says what they should be.
+ */
+function ModDbPages({ pages, installedMods, actions }: Readonly<{ pages: readonly ErrorInstalledModType[]; installedMods: readonly InstalledModType[]; actions: InstalledModActions }>): JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap gap-2 items-center justify-between">
+        <p className="min-w-0 break-words text-sm text-zinc-400">{t("features.mods.healthModDbPages", { count: pages.length })}</p>
+        {pages.length > 1 && (
+          <FormButton title={t("features.mods.healthReinstallAll")} busy={pages.some((page) => actions.isBusy(page.path))} onClick={() => actions.reinstallModDbPages(pages, installedMods)}>
+            {t("features.mods.healthReinstallAll")}
+          </FormButton>
+        )}
+      </div>
+      <ul className="flex flex-col gap-1">
+        {pages.map((page) => (
+          <ListItem key={page.path} className="p-2">
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+              <p className="min-w-0 break-words text-sm">{page.zipname}</p>
+              <FormButton title={t("features.mods.healthReinstall")} busy={actions.isBusy(page.path)} onClick={() => actions.reinstallModDbPages([page], installedMods)}>
+                {t("features.mods.healthReinstall")}
+              </FormButton>
+            </div>
+          </ListItem>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/**
  * Everything wrong with one Installation's Mods, above the list itself.
  *
  * There is no button to run it. The scan behind this page already fetches every Mod's ModDB detail,
@@ -144,6 +176,7 @@ function ModHealthPanel({
   // listed are indistinguishable from here, and the sentence is true of both. Only the copies
   // that are actually checked are counted, and they stay in the order the folder was scanned.
   const notChecked = installedMods.filter((iMod) => iMod.enabled && !iMod._mod)
+  const moddbPages = unreadableMods.filter((mod) => mod.moddbPage)
   const problems = findings.filter((finding) => finding.section !== "update").length
   const updates = findings.length - problems
 
@@ -280,6 +313,7 @@ function ModHealthPanel({
 
           {notChecked.length > 0 && <NotCheckedMods mods={notChecked} labelOf={labelOf} />}
           {unreadableMods.length > 0 && <UnreadableMods mods={unreadableMods} />}
+          {moddbPages.length > 0 && <ModDbPages pages={moddbPages} installedMods={installedMods} actions={actions} />}
         </div>
       </ListGroup>
     </ListWrapper>

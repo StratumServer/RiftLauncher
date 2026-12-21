@@ -103,6 +103,7 @@ export function createMockWindowApi(overrides: WindowApiOverrides = {}): MockedB
       getInstalledMods: vi.fn(async () => ({ mods: [], errors: [] })),
       getServerMods: vi.fn(async () => ({ groups: [] })),
       setModEnabled: vi.fn(notMocked("modsManager.setModEnabled")),
+      replaceModDbPage: vi.fn(notMocked("modsManager.replaceModDbPage")),
       cacheModImage: vi.fn(async () => undefined),
       exportModpack: vi.fn(notMocked("modsManager.exportModpack")),
       importModpack: vi.fn(notMocked("modsManager.importModpack")),
