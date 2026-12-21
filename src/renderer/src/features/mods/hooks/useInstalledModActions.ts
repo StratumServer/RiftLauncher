@@ -4,15 +4,22 @@ import { useTranslation } from "react-i18next"
 import { CONFIG_ACTIONS, useConfigDispatch, useSuspendedModUpdates } from "@renderer/features/config/contexts/ConfigContext"
 import { useNotificationsContext } from "@renderer/contexts/NotificationsContext"
 import { logMods } from "@renderer/features/moddb/adapters/log"
-import { setModEnabled } from "@renderer/features/moddb/adapters/modsManager"
+import { replaceModDbPage, setModEnabled } from "@renderer/features/moddb/adapters/modsManager"
 import { createFileSystemPort } from "@renderer/adapters/fileSystem"
-import { toInstalledModCopy, toModReleaseToInstall } from "@renderer/features/mods/adapters/install"
+import { compareGameVersionsDesc } from "@renderer/utils/gameVersionOrder"
+import { createModInstallPorts, toInstalledModCopy, toModReleaseToInstall } from "@renderer/features/mods/adapters/install"
 import { useInstallMod } from "@renderer/features/mods/hooks/useInstallMod"
 import { isModWriting, modWriteKey, useModWrites } from "@renderer/features/mods/hooks/modWrites"
 import { useQueryMod } from "@renderer/features/mods/hooks/useQueryMod"
+import { claimModWrites, releaseModWrites } from "@renderer/features/mods/hooks/modWrites"
+import { resolveModsFolder } from "@renderer/features/mods/adapters/folder"
+import { TASK_NOTIFICATION_POLICIES, useTaskContext } from "@renderer/contexts/TaskManagerContext"
 
 import { newestCompatibleRelease } from "@domain/mods/compatibility"
+import { sameModid } from "@domain/mods/installedFilters"
 import { modsFolderInUse } from "@domain/mods/install"
+import { moddbPageStagingName } from "@domain/mods/moddbPage"
+import type { DownloadOutcome } from "@domain/ports"
 
 const LOG_TAG = "[front] [mods] [features/mods/hooks/useInstalledModActions.ts]"
 
@@ -39,6 +46,13 @@ export interface InstalledModActions {
    * caller can open the full release list where the player chooses.
    */
   installNewest(mod: DownloadableModOnListType): Promise<"done" | "no-tagged-release">
+  /**
+   * Fetches again, from the ModDB, the exact release each ModDB error page an older launcher saved as a
+   * Mod claims to be (#813), swaps it in, then rescans once. A release the ModDB no longer lists is
+   * reported and the file left alone: it is never replaced by another version. A Mod with a readable copy
+   * in `installedMods` is skipped and reported too, so the folder never ends up with two versions of it.
+   */
+  reinstallModDbPages(targets: readonly ErrorInstalledModType[], installedMods: readonly InstalledModType[]): Promise<void>
   /**
    * Archive paths with a call in flight, up to and including the rescan that follows it, plus
    * {@link quickInstallKey} for an install that has no archive yet. {@link isBusy} also answers for
@@ -74,6 +88,7 @@ export function useInstalledModActions(installation: InstallationType | undefine
   const configDispatch = useConfigDispatch()
   const installMod = useInstallMod()
   const queryMod = useQueryMod()
+  const { startDownload } = useTaskContext()
 
   const [modToDelete, setModToDelete] = useState<InstalledModType | ErrorInstalledModType | null>(null)
 
@@ -83,9 +98,9 @@ export function useInstalledModActions(installation: InstallationType | undefine
   const [busyPaths, setBusyPaths] = useState<readonly string[]>([])
   const writes = useModWrites()
 
-  const latest = useRef({ installation, refresh, t, addNotification, suspendedModUpdates, configDispatch, modToDelete, installMod, queryMod })
+  const latest = useRef({ installation, refresh, t, addNotification, suspendedModUpdates, configDispatch, modToDelete, installMod, queryMod, startDownload })
   useLayoutEffect(() => {
-    latest.current = { installation, refresh, t, addNotification, suspendedModUpdates, configDispatch, modToDelete, installMod, queryMod }
+    latest.current = { installation, refresh, t, addNotification, suspendedModUpdates, configDispatch, modToDelete, installMod, queryMod, startDownload }
   })
 
   const actions = useMemo(() => {
@@ -250,7 +265,100 @@ export function useInstalledModActions(installation: InstallationType | undefine
       }
     }
 
-    return { toggleEnabled, toggleSuspended, requestDelete, cancelDelete, confirmDelete, updateMod, installNewest }
+    /**
+     * One archive at a time. The release downloads to a staging name beside the page, and only a finished
+     * download is swapped in by the host, which reads the page again first: the page is never removed
+     * before the real archive is on disk. A staged copy that was not swapped in is removed again.
+     */
+    async function reinstallModDbPages(targets: readonly ErrorInstalledModType[], installedMods: readonly InstalledModType[]): Promise<void> {
+      const { installation, refresh, t, addNotification, queryMod, startDownload } = latest.current
+      if (!installation) return addNotification(t("features.installations.noInstallationFound"), "error")
+      if (modsFolderInUse(installation)) return addNotification(t("features.mods.cantUpdateWhileinUse"), "error")
+
+      const pages: { target: ErrorInstalledModType; modid: string; version: string }[] = []
+      for (const target of targets) {
+        if (!target.moddbPage) continue
+        if (installedMods.some((installed) => sameModid(installed.modid, target.moddbPage?.modid ?? ""))) {
+          addNotification(t("features.mods.modReinstallHaveCopy", { file: target.zipname }), "error")
+          continue
+        }
+        if (claim(target.path)) pages.push({ target, ...target.moddbPage })
+      }
+      if (pages.length < 1) return
+      // Newest version first, so when several pages share a modid the one that gets reinstalled is the newest of them.
+      // compareGameVersionsDesc is the semver order (pre-release suffix ranked) that tolerates a version semver cannot read.
+      pages.sort((a, b) => compareGameVersionsDesc(a.version, b.version))
+
+      let reinstalled = 0
+      const reinstalledModids: string[] = []
+      try {
+        const folder = await resolveModsFolder(installation.path)
+
+        for (const { target, modid, version } of pages) {
+          const current = latest.current.installation
+          if (current?.id !== installation.id || modsFolderInUse(current)) {
+            addNotification(t("features.mods.cantUpdateWhileinUse"), "error")
+            break
+          }
+
+          // One page of this Mod is already back in this run: a second would leave two versions in the folder.
+          if (reinstalledModids.some((done) => sameModid(done, modid))) {
+            addNotification(t("features.mods.modReinstallHaveCopy", { file: target.zipname }), "error")
+            continue
+          }
+
+          const keys = [modWriteKey(installation.id, modid)]
+          if (!claimModWrites(keys)) continue
+
+          try {
+            const lookup = await queryMod({ modid })
+            // The exact version the file name carries, never another one.
+            const release = lookup.status === "found" ? lookup.mod.releases.find((candidate) => candidate.modversion === version) : undefined
+            if (!release) {
+              addNotification(t(lookup.status === "failed" ? "features.mods.modReinstallFailed" : "features.mods.modReinstallMissing", { file: target.zipname, version }), "error")
+              continue
+            }
+
+            const labels = { name: modid, version: `v${version}`, out: installation.name }
+            const { downloader } = createModInstallPorts({
+              startDownload,
+              taskName: t("features.mods.modTaskName", labels),
+              taskDescription: t("features.mods.modDownloadDesc", labels),
+              notificationPolicy: TASK_NOTIFICATION_POLICIES.aggregate
+            })
+
+            let staged: DownloadOutcome = { ok: false }
+            await downloader.download({ url: release.mainfile, outputFolder: folder, fileName: moddbPageStagingName(target.zipname) }, (reported) => {
+              staged = reported
+            })
+
+            const stagedPath = staged.ok ? staged.filePath : undefined
+            const swapped = stagedPath ? await replaceModDbPage(target.path).catch((): ReplaceModDbPageResult => ({ ok: false, reason: "refused" })) : undefined
+            if (swapped?.ok) {
+              reinstalled += 1
+              reinstalledModids.push(modid)
+              continue
+            }
+
+            if (stagedPath)
+              await createFileSystemPort()
+                .remove(stagedPath)
+                .catch(() => false)
+            logMods("error", `${LOG_TAG} [reinstallModDbPages] Could not reinstall an archive: ${swapped ? swapped.reason : "download-failed"}.`)
+            addNotification(t("features.mods.modReinstallFailed", { file: target.zipname }), "error")
+          } finally {
+            releaseModWrites(keys)
+          }
+        }
+
+        if (reinstalled > 0) addNotification(t("features.mods.modReinstalled", { count: reinstalled }), "success")
+        await refresh()
+      } finally {
+        for (const { target } of pages) release(target.path)
+      }
+    }
+
+    return { toggleEnabled, toggleSuspended, requestDelete, cancelDelete, confirmDelete, updateMod, installNewest, reinstallModDbPages }
   }, [])
 
   const isBusy = useCallback((key: string): boolean => busyPaths.includes(key) || writes.includes(key), [busyPaths, writes])

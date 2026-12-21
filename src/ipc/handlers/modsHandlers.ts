@@ -13,6 +13,7 @@ import { requestBoundedBuffer } from "@src/ipc/network"
 import { isJpegBytes, isPngBytes } from "@domain/backgrounds"
 import { getErrorMessage, logMessage } from "@src/utils/logManager"
 import { renameModArchiveTo, scanInstalledMods } from "@domain/mods/scanInstalled"
+import { MODDB_PAGE_BODY, moddbPageStagingName, parseModArchiveFileName } from "@domain/mods/moddbPage"
 import { MODS_BY_SERVER_FOLDER_NAME, scanServerMods } from "@domain/mods/serverMods"
 import type { ScannedMod } from "@domain/mods/scanInstalled"
 import { MAX_MODPACK_MOD_NAME_LENGTH } from "@domain/mods/importModpack"
@@ -113,6 +114,41 @@ function toWireMod(mod: ScannedMod): InstalledModType {
   return image === undefined ? rest : { ...rest, _image: image }
 }
 
+const MODDB_PAGE = Buffer.from(MODDB_PAGE_BODY, "ascii")
+
+/**
+ * True only for a regular file holding exactly the ModDB page. Size first, so nothing larger is read;
+ * any error reads as false, so a file that cannot be checked is never offered for replacement.
+ */
+async function isModDbPageFile(path: string): Promise<boolean> {
+  try {
+    const stats = await fse.lstat(path)
+    return stats.isFile() && stats.size === MODDB_PAGE.length && (await fse.readFile(path)).equals(MODDB_PAGE)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when the file opens like a zip: a local file header, or the end record of an empty archive.
+ * The swap needs it because the download check only refuses the ModDB page itself, and a 2xx error
+ * body of another shape must not replace the page and be counted as a reinstall.
+ */
+async function startsLikeZip(path: string): Promise<boolean> {
+  try {
+    const file = await fse.open(path, "r")
+    try {
+      const head = Buffer.alloc(4)
+      const { bytesRead } = await fse.read(file, head, 0, 4, 0)
+      return bytesRead === 4 && head[0] === 0x50 && head[1] === 0x4b && ((head[2] === 3 && head[3] === 4) || (head[2] === 5 && head[3] === 6))
+    } finally {
+      await fse.close(file)
+    }
+  } catch {
+    return false
+  }
+}
+
 ipcMain.handle(IPC_CHANNELS.MODS_MANAGER.GET_INSTALLED_MODS, async (event, path: string): Promise<InstalledModsScan> => {
   assertTrustedIpcSender(event)
   // allowSymlinks: listing a Mods folder the user linked in is a read (#237).
@@ -142,7 +178,16 @@ ipcMain.handle(IPC_CHANNELS.MODS_MANAGER.GET_INSTALLED_MODS, async (event, path:
 
     void pruneModIconCache()
 
-    return { mods: scan.mods.map(toWireMod), errors: scan.errors.map((archive) => ({ zipname: archive.zipname, path: archive.path })) }
+    // An archive that is exactly the ModDB page under a name the launcher writes (#813) says which release
+    // it should have been. Judged on the bytes here: the renderer is never the one to say a file is the page.
+    const errors = await Promise.all(
+      scan.errors.map(async ({ zipname, path: archivePath }) => {
+        const moddbPage = parseModArchiveFileName(zipname)
+        return moddbPage && (await isModDbPageFile(archivePath)) ? { zipname, path: archivePath, moddbPage } : { zipname, path: archivePath }
+      })
+    )
+
+    return { mods: scan.mods.map(toWireMod), errors }
   } catch (err) {
     logMessage("error", `${LOG_PREFIX} [GET_INSTALLED_MODS] Error getting installed mods.`)
     logMessage("debug", `${LOG_PREFIX} [GET_INSTALLED_MODS] Error getting installed mods: ${err}`)
@@ -242,6 +287,43 @@ ipcMain.handle(IPC_CHANNELS.MODS_MANAGER.SET_MOD_ENABLED, async (event, pathValu
   } catch (err) {
     logMessage("error", `${LOG_PREFIX} [SET_MOD_ENABLED] Error renaming a mod archive.`)
     logMessage("debug", `${LOG_PREFIX} [SET_MOD_ENABLED] ${getErrorMessage(err)}`)
+    return { ok: false, reason: "refused" }
+  }
+})
+
+/**
+ * Puts a reinstalled archive in place of the ModDB page an older launcher saved as a Mod (#813).
+ *
+ * The renderer names the page and nothing else. The staged copy is derived from it (the same sibling
+ * name the renderer downloaded to), both go through the mod archive grade a rename meets, and the page
+ * is read again right before the rename: if it is no longer exactly those 12 bytes, nothing is replaced.
+ * The rename replaces the destination in one step on every platform, so the folder never holds neither.
+ * A disabled page comes back disabled: its own path is the destination.
+ *
+ * Deletes nothing: the renderer removes a staged copy that was not swapped in. A staged copy that does not open like a zip
+ * (this includes the page itself) is refused. Known ceilings, not
+ * engineered away: a tiny window between the last read and the rename; a player file named like the
+ * staged copy is overwritten by the download; a crash between download and swap leaves the staged copy
+ * behind, which neither the game nor the scan opens.
+ */
+ipcMain.handle(IPC_CHANNELS.MODS_MANAGER.REPLACE_MODDB_PAGE, async (event, pathValue: string): Promise<ReplaceModDbPageResult> => {
+  assertTrustedIpcSender(event)
+
+  try {
+    const safePath = await assertManagedModArchivePath(pathValue)
+    const name = assertSafeFileName(basename(safePath), "mod archive name")
+    if (!parseModArchiveFileName(name)) return { ok: false, reason: "refused" }
+    const staged = await assertManagedModArchivePath(join(dirname(safePath), moddbPageStagingName(name)))
+    if (!(await startsLikeZip(staged))) return { ok: false, reason: "refused" }
+    if (!(await isModDbPageFile(safePath))) return { ok: false, reason: "changed" }
+
+    logMessage("info", `${LOG_PREFIX} [REPLACE_MODDB_PAGE] Putting a reinstalled archive in place of a ModDB page.`)
+    // rename, not move: overwriting the page is the point here.
+    await fse.rename(staged, safePath)
+    return { ok: true }
+  } catch (err) {
+    logMessage("error", `${LOG_PREFIX} [REPLACE_MODDB_PAGE] Error replacing a ModDB page.`)
+    logMessage("debug", `${LOG_PREFIX} [REPLACE_MODDB_PAGE] ${getErrorMessage(err)}`)
     return { ok: false, reason: "refused" }
   }
 })

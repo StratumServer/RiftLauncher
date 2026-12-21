@@ -43,6 +43,7 @@ const api: BridgeAPI = {
     getInstalledMods: (path: string): Promise<InstalledModsScan> => ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.GET_INSTALLED_MODS, path),
     getServerMods: (installationPath: string): Promise<ServerModsScan> => ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.GET_SERVER_MODS, installationPath),
     setModEnabled: (path: string, enabled: boolean): Promise<SetModEnabledResult> => ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.SET_MOD_ENABLED, path, enabled),
+    replaceModDbPage: (path: string): Promise<ReplaceModDbPageResult> => ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.REPLACE_MODDB_PAGE, path),
     cacheModImage: (url: string): Promise<string | undefined> => ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.CACHE_MOD_IMAGE, url),
     exportModpack: (
       manifest: ModpackManifestType,

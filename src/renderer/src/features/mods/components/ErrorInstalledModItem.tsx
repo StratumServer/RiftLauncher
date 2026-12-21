@@ -3,9 +3,18 @@ import { PiTrashDuotone } from "react-icons/pi"
 
 import { ListItem } from "@renderer/components/ui/List"
 import { NormalButton } from "@renderer/components/ui/Buttons"
+import { FormButton } from "@renderer/components/ui/FormComponents"
 
-/** An archive the scan could not read: only its file name is known, so only deleting it is offered. */
-function ErrorInstalledModItem({ iModE, onDeleteClick }: Readonly<{ iModE: ErrorInstalledModType; onDeleteClick: () => void }>): JSX.Element {
+/**
+ * An archive the scan could not read: only its file name is known, so only deleting it is offered.
+ * One the host read as the ModDB's error page (#813) can also be reinstalled.
+ */
+function ErrorInstalledModItem({
+  iModE,
+  onDeleteClick,
+  onReinstallClick,
+  reinstallBusy
+}: Readonly<{ iModE: ErrorInstalledModType; onDeleteClick: () => void; onReinstallClick: () => void; reinstallBusy: boolean }>): JSX.Element {
   const { t } = useTranslation()
 
   return (
@@ -21,7 +30,12 @@ function ErrorInstalledModItem({ iModE, onDeleteClick }: Readonly<{ iModE: Error
           </div>
         </div>
 
-        <div className="flex gap-1 justify-end text-lg">
+        <div className="flex gap-1 justify-end items-center text-lg">
+          {iModE.moddbPage && (
+            <FormButton title={t("features.mods.healthReinstall")} busy={reinstallBusy} onClick={onReinstallClick}>
+              {t("features.mods.healthReinstall")}
+            </FormButton>
+          )}
           <NormalButton
             className="p-1"
             title={t("generic.delete")}

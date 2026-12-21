@@ -49,6 +49,8 @@ declare global {
       /** Reads the Installation's ModsByServer tree. The host names the folder; this only names the Installation. */
       getServerMods: (installationPath: string) => Promise<ServerModsScan>
       setModEnabled: (path: string, enabled: boolean) => Promise<SetModEnabledResult>
+      /** Swaps the reinstalled copy staged beside a ModDB error page in for the page, after re-reading the page. The host derives the staged name. */
+      replaceModDbPage: (path: string) => Promise<ReplaceModDbPageResult>
       cacheModImage: (url: string) => Promise<string | undefined>
       exportModpack: (
         manifest: ModpackManifestType,
