@@ -177,6 +177,20 @@ describe("startup network boundaries", () => {
     assert.equal(MAIN_SOURCE.includes("autoUpdater.checkForUpdates("), false, "src/main/index.ts calls checkForUpdates itself again, where nothing catches its rejection")
   })
 
+  // The swap of a reinstalled archive for the ModDB's error page (#813) overwrites a file, so it is held
+  // to the same order as the rest: sender first, the archive grade on both names, the page read again
+  // right before the rename. tests/ipc/replaceModDbPage.test.ts proves the refusals.
+  it("holds the ModDB page swap to a trusted sender, the archive grade and a last read of the page", () => {
+    const start = MODS_HANDLERS_SOURCE.indexOf("ipcMain.handle(IPC_CHANNELS.MODS_MANAGER.REPLACE_MODDB_PAGE,")
+    assert.notEqual(start, -1, "modsHandlers.ts stopped registering REPLACE_MODDB_PAGE")
+    const body = MODS_HANDLERS_SOURCE.slice(start, MODS_HANDLERS_SOURCE.indexOf("\n})", start))
+    assert.match(body, /^[^\n]*\n {2}assertTrustedIpcSender\(event\)\n/, "REPLACE_MODDB_PAGE no longer checks its sender before anything else")
+    assert.equal(body.includes("await assertManagedModArchivePath(pathValue)"), true, "the page left the archive grade")
+    assert.equal(body.includes("await assertManagedModArchivePath(join(dirname(safePath), moddbPageStagingName(name)))"), true, "the staged copy is no longer derived and checked on the host")
+    assert.ok(body.indexOf("await isModDbPageFile(safePath)") < body.indexOf("fse.rename(staged, safePath)"), "the page is no longer read again before the rename")
+    assert.equal(PRELOAD_SOURCE.includes("ipcRenderer.invoke(IPC_CHANNELS.MODS_MANAGER.REPLACE_MODDB_PAGE,"), true, "the preload stopped exposing REPLACE_MODDB_PAGE")
+  })
+
   // The two profile channels are the only ones that read and write a file the renderer does not
   // name: tests/ipc/modProfiles.test.ts proves the refusals, and this keeps the order they run in.
   it("holds both mod profile channels to a trusted sender, a configured Installation and the no-link grade", () => {

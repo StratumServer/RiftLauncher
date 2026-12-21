@@ -20,6 +20,11 @@ export function setModEnabled(path: string, enabled: boolean): Promise<SetModEna
   return window.api.modsManager.setModEnabled(path, enabled)
 }
 
+/** Puts the reinstalled copy staged beside a ModDB error page in place of the page (#813). */
+export function replaceModDbPage(path: string): Promise<ReplaceModDbPageResult> {
+  return window.api.modsManager.replaceModDbPage(path)
+}
+
 /** The host calls a batch of Mods is made of, for the domain's setModsEnabled and removeMods. */
 export function createModBatchPorts(): ModBatchPorts {
   return { setEnabled: setModEnabled, remove: (path) => createFileSystemPort().remove(path) }
